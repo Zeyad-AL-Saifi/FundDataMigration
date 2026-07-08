@@ -1,0 +1,136 @@
+{
+  "info": {
+    "_postman_id": "fund-payment-migration-api",
+    "name": "Fund Payment Migration API",
+    "description": "APIs for validating and migrating fund installment payments from Excel to Oracle.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8000",
+      "type": "string"
+    },
+    {
+      "key": "excelFilePath",
+      "value": "Excel/FundAndInstallments.xlsx",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Health Check",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/health",
+          "host": ["{{baseUrl}}"],
+          "path": ["health"]
+        },
+        "description": "Verify the API server is running."
+      },
+      "response": []
+    },
+    {
+      "name": "Validate Payments (Excel)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "file",
+              "type": "file",
+              "src": "{{excelFilePath}}",
+              "description": "Excel workbook (.xlsx / .xlsm)"
+            }
+          ]
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/validation",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "validation"]
+        },
+        "description": "Upload Excel and get validation report:\n- missing funds\n- installment issues\n- date issues\n- overpayment issues"
+      },
+      "response": []
+    },
+    {
+      "name": "Validate Overpayments (JSON)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "file",
+              "type": "file",
+              "src": "{{excelFilePath}}",
+              "description": "Excel workbook (.xlsx / .xlsm)"
+            }
+          ]
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/validation/overpayments",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "validation", "overpayments"]
+        },
+        "description": "Upload Excel and get detailed overpayment issues only."
+      },
+      "response": []
+    },
+    {
+      "name": "Export Overpayments (Excel)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "file",
+              "type": "file",
+              "src": "{{excelFilePath}}",
+              "description": "Excel workbook (.xlsx / .xlsm)"
+            }
+          ]
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/validation/overpayments/export",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "validation", "overpayments", "export"]
+        },
+        "description": "Upload Excel and download overpayment_issues.xlsx report."
+      },
+      "response": []
+    },
+    {
+      "name": "Start Migration",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "file",
+              "type": "file",
+              "src": "{{excelFilePath}}",
+              "description": "Same Excel file used in validation"
+            }
+          ]
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/migration/start",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "migration", "start"]
+        },
+        "description": "Runs validation first. If valid:\n- deletes existing payments per fund\n- inserts new payments\n- updates installment paid fields\n\nReturns 400 if validation fails."
+      },
+      "response": []
+    }
+  ]
+}
