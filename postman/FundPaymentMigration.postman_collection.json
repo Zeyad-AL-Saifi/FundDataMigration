@@ -108,6 +108,51 @@
       "response": []
     },
     {
+      "name": "Rebuild Installments",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "fund_file_no",
+              "type": "text",
+              "value": "EPL-10-160320222",
+              "description": "Fund file number (sheet name), e.g. EPL-10-160320222"
+            },
+            {
+              "key": "file",
+              "type": "file",
+              "src": "{{excelFilePath}}",
+              "description": "Excel workbook containing installment table for this fund (A:G)"
+            }
+          ]
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/migration/rebuild-installments",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "migration", "rebuild-installments"]
+        },
+        "description": "Rebuilds FUND_INSTALLMENTS_TB for one fund: pass fund_file_no and Excel file with matching sheet."
+      },
+      "response": []
+    },
+    {
+      "name": "Export Payment Summary (Excel)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/reports/payment-summary/export",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "reports", "payment-summary", "export"]
+        },
+        "description": "Query payment summary from database and download payment_summary.xlsx:\n- FUND_ID\n- FUND_FILE_NO\n- payment count\n- total paid amount\n- total principle paid\n- total profit paid\n- last payment date"
+      },
+      "response": []
+    },
+    {
       "name": "Start Migration",
       "request": {
         "method": "POST",

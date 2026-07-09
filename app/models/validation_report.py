@@ -9,6 +9,7 @@ class ValidationSummary(BaseModel):
     processed_sheets: int = 0
     total_payment_rows: int = 0
     missing_funds: int = 0
+    skipped_funds: int = 0
     installment_issues: int = 0
     date_issues: int = 0
     overpayment_issues: int = 0
@@ -54,6 +55,7 @@ class ValidationReport(BaseModel):
     is_valid: bool
     summary: ValidationSummary
     missing_funds: list[MissingFundIssue] = Field(default_factory=list)
+    skipped_funds: list[MissingFundIssue] = Field(default_factory=list)
     installment_issues: list[InstallmentIssue] = Field(default_factory=list)
     date_issues: list[DateIssue] = Field(default_factory=list)
     overpayment_issues: list[OverpaymentIssue] = Field(default_factory=list)

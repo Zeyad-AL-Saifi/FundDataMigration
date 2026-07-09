@@ -5,6 +5,8 @@ from decimal import Decimal
 import oracledb
 
 from app.config import Settings, get_settings
+from app.models.fund_payment_summary import FundPaymentSummary
+from app.models.installment_row import InstallmentRow
 
 
 def _normalize_fund_file_no(fund_file_no: str) -> str:
@@ -102,6 +104,62 @@ class OracleRepository:
 
         return found_sheets
 
+    def get_fund_payment_summaries(
+        self,
+        connection: oracledb.Connection,
+        fund_file_numbers: list[str] | None = None,
+    ) -> list[FundPaymentSummary]:
+        params: dict[str, str] = {}
+        where_clause = ""
+
+        if fund_file_numbers:
+            normalized_values = [_normalize_fund_file_no(value) for value in fund_file_numbers]
+            placeholders = ", ".join(f":f{i}" for i in range(len(normalized_values)))
+            where_clause = f"WHERE {_NORMALIZED_FUND_FILE_NO_SQL} IN ({placeholders})"
+            params = {f"f{i}": value for i, value in enumerate(normalized_values)}
+
+        query = f"""
+            SELECT f.FUND_ID,
+                   f.FUND_FILE_NO,
+                   COUNT(p.PAY_ID) AS payment_count,
+                   NVL(
+                       SUM(
+                           p.PAYED_PRINCIPLE_VALUE
+                           + p.PAYED_PROFIT_VALUE
+                           + p.PAYED_INSURANCE_VALUE
+                       ),
+                       0
+                   ) AS total_paid_amount,
+                   NVL(SUM(p.PAYED_PRINCIPLE_VALUE), 0) AS total_principle_paid,
+                   NVL(SUM(p.PAYED_PROFIT_VALUE), 0) AS total_profit_paid,
+                   MAX(p.PAYED_ON) AS last_payment_date
+            FROM FUNDS_TB f
+            LEFT JOIN FUND_INSTALLMENT_PAYS_TB p
+                ON p.FUND_ID = f.FUND_ID
+               AND p.CANCELED_ON IS NULL
+            {where_clause}
+            GROUP BY f.FUND_ID, f.FUND_FILE_NO
+            ORDER BY f.FUND_FILE_NO
+        """
+
+        summaries: list[FundPaymentSummary] = []
+        with connection.cursor() as cursor:
+            cursor.execute(query, params)
+            for row in cursor.fetchall():
+                summaries.append(
+                    FundPaymentSummary(
+                        fund_id=int(row[0]),
+                        fund_file_no=str(row[1]),
+                        payment_count=int(row[2]),
+                        total_paid_amount=Decimal(str(row[3])),
+                        total_principle_paid=Decimal(str(row[4])),
+                        total_profit_paid=Decimal(str(row[5])),
+                        last_payment_date=row[6],
+                    )
+                )
+
+        return summaries
+
     def get_installments_by_fund_id(
         self,
         connection: oracledb.Connection,
@@ -141,6 +199,114 @@ class OracleRepository:
         with connection.cursor() as cursor:
             cursor.execute(query, fund_id=fund_id)
 
+    def delete_cust_acc_pays_by_fund_id(
+        self,
+        connection: oracledb.Connection,
+        fund_id: int,
+    ) -> None:
+        query = """
+            DELETE FROM CUST_ACC_PAYS_TB
+            WHERE FUND_ID = :fund_id
+        """
+        with connection.cursor() as cursor:
+            cursor.execute(query, fund_id=fund_id)
+
+    def get_min_cust_acc_pays_key(self, connection: oracledb.Connection) -> int:
+        query = """
+            SELECT NVL(MIN(PAYED_KEY_ID), 0)
+            FROM CUST_ACC_PAYS_TB
+        """
+        with connection.cursor() as cursor:
+            cursor.execute(query)
+            row = cursor.fetchone()
+            return int(row[0])
+
+    def delete_installments_by_fund_id(
+        self,
+        connection: oracledb.Connection,
+        fund_id: int,
+    ) -> None:
+        query = """
+            DELETE FROM FUND_INSTALLMENTS_TB
+            WHERE FUND_ID = :fund_id
+        """
+        with connection.cursor() as cursor:
+            cursor.execute(query, fund_id=fund_id)
+
+    def insert_installment(
+        self,
+        connection: oracledb.Connection,
+        fund_id: int,
+        installment_row: InstallmentRow,
+    ) -> None:
+        query = """
+            INSERT INTO FUND_INSTALLMENTS_TB (
+                FUND_ID,
+                INSTALLMENT_ID,
+                INSTALLMENT_PERIOD_TYPE_ID,
+                INSTALLMENT_DATE,
+                INSTALLMENT_VALUE,
+                INST_PRINCIPLE_VALUE,
+                INST_PROFIT_VALUE,
+                INST_INSURANCE_VALUE,
+                CURR_ID,
+                PAYED_PRINCIPLE_VALUE,
+                PAYED_PROFIT_VALUE,
+                PAYED_INSURANCE_VALUE,
+                PAYED_ON,
+                PAYED_BY,
+                RESCHEDULE_COUNT,
+                CREATED_ON,
+                CREATED_BY,
+                UPDATED_ON,
+                UPDATED_BY,
+                ORIGINAL_INSTALLMENT_DATE,
+                IS_INSTALLMENT_PAID_EARLY,
+                PENALTY_NOT_PAID,
+                PENALTY_PAID,
+                PROFIT_PER,
+                PENALTY_LAST_CALC_DT
+            ) VALUES (
+                :fund_id,
+                :installment_id,
+                1,
+                :installment_date,
+                :installment_value,
+                :inst_principle_value,
+                :inst_profit_value,
+                :inst_insurance_value,
+                2,
+                0,
+                0,
+                0,
+                NULL,
+                NULL,
+                0,
+                SYSDATE,
+                0,
+                NULL,
+                NULL,
+                :original_installment_date,
+                0,
+                NULL,
+                NULL,
+                NULL,
+                NULL
+            )
+        """
+        params = {
+            "fund_id": fund_id,
+            "installment_id": installment_row.installment_id,
+            "installment_date": installment_row.installment_date,
+            "installment_value": installment_row.installment_value,
+            "inst_principle_value": installment_row.inst_principle_value,
+            "inst_profit_value": installment_row.inst_profit_value,
+            "inst_insurance_value": installment_row.inst_insurance_value,
+            "original_installment_date": installment_row.installment_date,
+        }
+        with connection.cursor() as cursor:
+            cursor.execute(query, params)
+
     def reset_installment_paid_fields(
         self,
         connection: oracledb.Connection,
@@ -158,50 +324,53 @@ class OracleRepository:
         with connection.cursor() as cursor:
             cursor.execute(query, fund_id=fund_id)
 
+    def insert_cust_acc_pays(
+        self,
+        connection: oracledb.Connection,
+        fund_id: int,
+        cust_payed_id: int,
+    ) -> None:
+        query = """
+            INSERT INTO CUST_ACC_PAYS_TB (
+                PAYED_KEY_ID,
+                CUST_PAYED_ID,
+                FUND_ID,
+                ACC_NUM,
+                ACC_SUB_NUM,
+                LEDGER_ID,
+                CURR_ID,
+                BRANCH_ID,
+                CURR_PRICE,
+                DUE_INSTALLMENT_FLAG,
+                CREATED_BY,
+                CREATED_ON
+            ) VALUES (
+                :cust_payed_id,
+                :cust_payed_id,
+                :fund_id,
+                0,
+                0,
+                0,
+                2,
+                1,
+                1,
+                4,
+                0,
+                SYSDATE
+            )
+        """
+        with connection.cursor() as cursor:
+            cursor.execute(query, cust_payed_id=cust_payed_id, fund_id=fund_id)
+
     def insert_payment(
         self,
         connection: oracledb.Connection,
         fund_id: int,
         payment_row,
         installment: InstallmentRecord,
+        cust_payed_id: int | None = None,
+        cust_payed_dts_id: int | None = None,
     ) -> None:
-        query = """
-            INSERT INTO FUND_INSTALLMENT_PAYS_TB (
-                PAY_ID,
-                FUND_ID,
-                INSTALLMENT_ID,
-                INSTALLMENT_DATE,
-                INSTALLMENT_VALUE,
-                INST_PRINCIPLE_VALUE,
-                INST_PROFIT_VALUE,
-                INST_INSURANCE_VALUE,
-                CURR_ID,
-                PAYED_PRINCIPLE_VALUE,
-                PAYED_PROFIT_VALUE,
-                PAYED_INSURANCE_VALUE,
-                TRANS_MASTER_NO,
-                CURR_PRICE,
-                PAYED_BY,
-                PAYED_ON
-            ) VALUES (
-                FUND_INSTALLMENT_PAYS_TB_SEQ.NEXTVAL,
-                :fund_id,
-                :installment_id,
-                :installment_date,
-                :installment_value,
-                :inst_principle_value,
-                :inst_profit_value,
-                :inst_insurance_value,
-                :curr_id,
-                :payed_principle_value,
-                :payed_profit_value,
-                :payed_insurance_value,
-                :trans_master_no,
-                :curr_price,
-                :payed_by,
-                :payed_on
-            )
-        """
         params = {
             "fund_id": fund_id,
             "installment_id": payment_row.installment_id,
@@ -219,6 +388,89 @@ class OracleRepository:
             "payed_by": self.settings.payed_by_user_id,
             "payed_on": payment_row.payed_on,
         }
+
+        if cust_payed_id is not None:
+            params["cust_payed_id"] = cust_payed_id
+            params["cust_payed_dts_id"] = cust_payed_dts_id if cust_payed_dts_id is not None else 0
+            query = """
+                INSERT INTO FUND_INSTALLMENT_PAYS_TB (
+                    PAY_ID,
+                    FUND_ID,
+                    INSTALLMENT_ID,
+                    INSTALLMENT_DATE,
+                    INSTALLMENT_VALUE,
+                    INST_PRINCIPLE_VALUE,
+                    INST_PROFIT_VALUE,
+                    INST_INSURANCE_VALUE,
+                    CURR_ID,
+                    PAYED_PRINCIPLE_VALUE,
+                    PAYED_PROFIT_VALUE,
+                    PAYED_INSURANCE_VALUE,
+                    TRANS_MASTER_NO,
+                    CURR_PRICE,
+                    PAYED_BY,
+                    PAYED_ON,
+                    CUST_PAYED_ID,
+                    CUST_PAYED_DTS_ID
+                ) VALUES (
+                    FUND_INSTALLMENT_PAYS_TB_SEQ.NEXTVAL,
+                    :fund_id,
+                    :installment_id,
+                    :installment_date,
+                    :installment_value,
+                    :inst_principle_value,
+                    :inst_profit_value,
+                    :inst_insurance_value,
+                    :curr_id,
+                    :payed_principle_value,
+                    :payed_profit_value,
+                    :payed_insurance_value,
+                    :trans_master_no,
+                    :curr_price,
+                    :payed_by,
+                    :payed_on,
+                    :cust_payed_id,
+                    :cust_payed_dts_id
+                )
+            """
+        else:
+            query = """
+                INSERT INTO FUND_INSTALLMENT_PAYS_TB (
+                    PAY_ID,
+                    FUND_ID,
+                    INSTALLMENT_ID,
+                    INSTALLMENT_DATE,
+                    INSTALLMENT_VALUE,
+                    INST_PRINCIPLE_VALUE,
+                    INST_PROFIT_VALUE,
+                    INST_INSURANCE_VALUE,
+                    CURR_ID,
+                    PAYED_PRINCIPLE_VALUE,
+                    PAYED_PROFIT_VALUE,
+                    PAYED_INSURANCE_VALUE,
+                    TRANS_MASTER_NO,
+                    CURR_PRICE,
+                    PAYED_BY,
+                    PAYED_ON
+                ) VALUES (
+                    FUND_INSTALLMENT_PAYS_TB_SEQ.NEXTVAL,
+                    :fund_id,
+                    :installment_id,
+                    :installment_date,
+                    :installment_value,
+                    :inst_principle_value,
+                    :inst_profit_value,
+                    :inst_insurance_value,
+                    :curr_id,
+                    :payed_principle_value,
+                    :payed_profit_value,
+                    :payed_insurance_value,
+                    :trans_master_no,
+                    :curr_price,
+                    :payed_by,
+                    :payed_on
+                )
+            """
 
         with connection.cursor() as cursor:
             cursor.execute(query, params)

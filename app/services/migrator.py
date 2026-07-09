@@ -1,6 +1,7 @@
 from collections import defaultdict
 
 from app.config import Settings, get_settings
+from app.fund_exclusions import is_excluded_fund_file_no
 from app.models.validation_report import MigrationResult, ValidationReport
 from app.repositories.oracle_repo import OracleRepository
 from app.services.excel_reader import read_payment_workbook
@@ -32,9 +33,19 @@ class PaymentMigrator:
             if not self.repository.verify_sequence_exists(connection):
                 raise RuntimeError("Sequence FUND_INSTALLMENT_PAYS_TB_SEQ was not found")
 
+            neg_key_counter = self.repository.get_min_cust_acc_pays_key(connection)
+
             for sheet_name, payments in sheets_data.items():
+                if is_excluded_fund_file_no(sheet_name):
+                    continue
+
                 try:
-                    inserted_count = self._migrate_fund(connection, sheet_name, payments)
+                    inserted_count, neg_key_counter = self._migrate_fund(
+                        connection,
+                        sheet_name,
+                        payments,
+                        neg_key_counter,
+                    )
                     connection.commit()
                     processed_funds += 1
                     inserted_payments += inserted_count
@@ -62,13 +73,15 @@ class PaymentMigrator:
         connection,
         sheet_name: str,
         payments: list,
-    ) -> int:
+        neg_key_counter: int,
+    ) -> tuple[int, int]:
         fund_id = self.repository.get_fund_id_by_file_no(connection, sheet_name)
         if fund_id is None:
             raise ValueError(f"Fund not found for sheet {sheet_name}")
 
         installments = self.repository.get_installments_by_fund_id(connection, fund_id)
         self.repository.delete_payments_by_fund_id(connection, fund_id)
+        self.repository.delete_cust_acc_pays_by_fund_id(connection, fund_id)
         self.repository.reset_installment_paid_fields(connection, fund_id)
 
         early_flags: dict[int, bool] = defaultdict(bool)
@@ -85,7 +98,20 @@ class PaymentMigrator:
                     f"Invalid payment date at row {payment.row_number} in sheet {sheet_name}"
                 )
 
-            self.repository.insert_payment(connection, fund_id, payment, installment)
+            cust_payed_id: int | None = None
+            if payment.is_early_payment:
+                neg_key_counter -= 1
+                cust_payed_id = neg_key_counter
+                self.repository.insert_cust_acc_pays(connection, fund_id, cust_payed_id)
+
+            self.repository.insert_payment(
+                connection,
+                fund_id,
+                payment,
+                installment,
+                cust_payed_id=cust_payed_id,
+                cust_payed_dts_id=0 if cust_payed_id is not None else None,
+            )
 
             if payment.is_early_payment:
                 early_flags[payment.installment_id] = True
@@ -98,4 +124,4 @@ class PaymentMigrator:
                 early_flags[installment_id],
             )
 
-        return len(payments)
+        return len(payments), neg_key_counter

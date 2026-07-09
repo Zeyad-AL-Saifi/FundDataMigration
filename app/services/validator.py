@@ -1,7 +1,8 @@
 from collections import defaultdict
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 
 from app.config import Settings, get_settings
+from app.fund_exclusions import is_excluded_fund_file_no
 from app.models.payment_row import PaymentRow
 from app.models.validation_report import (
     DateIssue,
@@ -13,6 +14,12 @@ from app.models.validation_report import (
 )
 from app.repositories.oracle_repo import InstallmentRecord, OracleRepository
 from app.services.excel_reader import read_payment_workbook
+
+_THREE_DECIMALS = Decimal("0.001")
+
+
+def _truncate_to_3_decimals(value: Decimal) -> Decimal:
+    return value.quantize(_THREE_DECIMALS, rounding=ROUND_DOWN)
 
 
 class PaymentValidator:
@@ -29,6 +36,7 @@ class PaymentValidator:
         sheet_names = list(sheets_data.keys())
 
         missing_funds: list[MissingFundIssue] = []
+        skipped_funds: list[MissingFundIssue] = []
         installment_issues: list[InstallmentIssue] = []
         date_issues: list[DateIssue] = []
         overpayment_issues: list[OverpaymentIssue] = []
@@ -42,6 +50,15 @@ class PaymentValidator:
             fund_installments_cache: dict[str, dict[int, InstallmentRecord]] = {}
 
             for sheet_name, payments in sheets_data.items():
+                if is_excluded_fund_file_no(sheet_name):
+                    skipped_funds.append(
+                        MissingFundIssue(
+                            sheet_name=sheet_name,
+                            excel_location=sheet_name,
+                        )
+                    )
+                    continue
+
                 if sheet_name not in existing_funds:
                     missing_funds.append(
                         MissingFundIssue(
@@ -83,9 +100,10 @@ class PaymentValidator:
         total_payment_rows = sum(len(rows) for rows in sheets_data.values())
         summary = ValidationSummary(
             total_sheets=len(sheet_names),
-            processed_sheets=len(sheet_names) - len(missing_funds),
+            processed_sheets=len(sheet_names) - len(missing_funds) - len(skipped_funds),
             total_payment_rows=total_payment_rows,
             missing_funds=len(missing_funds),
+            skipped_funds=len(skipped_funds),
             installment_issues=len(installment_issues),
             date_issues=len(date_issues),
             overpayment_issues=len(overpayment_issues),
@@ -102,6 +120,7 @@ class PaymentValidator:
             is_valid=is_valid,
             summary=summary,
             missing_funds=missing_funds,
+            skipped_funds=skipped_funds,
             installment_issues=installment_issues,
             date_issues=date_issues,
             overpayment_issues=overpayment_issues,
@@ -206,22 +225,24 @@ class PaymentValidator:
             for paid_field, scheduled_field in comparisons:
                 paid_amount = paid_values[paid_field]
                 scheduled_amount = getattr(installment, scheduled_field)
+                paid_compare = _truncate_to_3_decimals(paid_amount)
+                scheduled_compare = _truncate_to_3_decimals(Decimal(str(scheduled_amount)))
 
-                if paid_amount > scheduled_amount:
+                if paid_compare > scheduled_compare:
                     label = issue_type_labels[paid_field]
-                    excess_amount = paid_amount - scheduled_amount
+                    excess_amount = paid_compare - scheduled_compare
                     issues.append(
                         OverpaymentIssue(
                             fund_file_no=sheet_name,
                             installment_id=installment_id,
                             issue_type=paid_field,
                             issue_type_label=label,
-                            paid_amount=paid_amount,
-                            scheduled_amount=scheduled_amount,
+                            paid_amount=paid_compare,
+                            scheduled_amount=scheduled_compare,
                             excess_amount=excess_amount,
                             description=(
-                                f"المبلغ المسدد لـ {label} ({paid_amount}) "
-                                f"أكبر من المبلغ المجدول ({scheduled_amount})"
+                                f"المبلغ المسدد لـ {label} ({paid_compare}) "
+                                f"أكبر من المبلغ المجدول ({scheduled_compare})"
                             ),
                         )
                     )
