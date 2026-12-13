@@ -1,0 +1,53 @@
+-- =============================================================================
+-- ترحيل معلومات البنك
+-- المصدر : CUSTOMER_MIGRATION_TEMP_TB_V2
+-- الهدف  : PROFILE_BANK_INFORMATION_TB
+-- =============================================================================
+
+INSERT INTO RHODES_BANKING.PROFILE_BANK_INFORMATION_TB (
+    PROFILE_ID,
+    BANK_ID,
+    BANK_BRANCH_ID,
+    BANK_ACCOUNT_NO,
+    IBAN,
+    NUMBER_OF_YEARS,
+    TRANSFER_FLAG,
+    LOAN_FLAG,
+    ACCOUNT_OPEN_DATE,
+    ACCOUNT_TYPE_ID,
+    CREATED_ON,
+    CREATED_BY,
+    ACCOUNT_CURR_ID
+)
+SELECT
+    p.PROFILE_ID,
+    TO_NUMBER(SUBSTR(TRIM(c.BANK), 1, INSTR(c.BANK, ':') - 1)),
+    b.BRANCH_ID,
+    TO_NCHAR(c.IBAN_ACCOUNT_NUMBER),
+    TO_NCHAR(ROWNUM),
+    1,
+    0,
+    0,
+    NULL,
+    1,
+    SYSDATE,
+    0,
+    CASE TO_CHAR(c.BANK_CURRENCY)
+        WHEN '01' THEN 1
+        WHEN '02' THEN 3
+        WHEN '03' THEN 2
+        WHEN '04' THEN 4
+        ELSE 1
+    END
+FROM RHODES_BANKING.CUSTOMER_MIGRATION_TEMP_TB_V2 c
+JOIN RHODES_BANKING.PROFILES_TB p
+  ON TRIM(p.ID_NUM) = TRIM(c.ID_NUMBER)
+LEFT JOIN C_BANK_BRANCHES_TB b
+  ON  b.BANK_ID      = TO_NUMBER(SUBSTR(TRIM(c.BANK), 1, INSTR(c.BANK, ':') - 1))
+  AND b.BRANCH_NUMER = TO_NUMBER(SUBSTR(TRIM(c.BANK), INSTR(c.BANK, ':') + 1))
+WHERE c.ID_NUMBER IS NOT NULL
+  AND c.IBAN_ACCOUNT_NUMBER IS NOT NULL
+  AND REGEXP_LIKE(TO_CHAR(SUBSTR(TRIM(c.BANK), 1, INSTR(c.BANK, ':') - 1)), '^\d+$')
+  AND REGEXP_LIKE(TO_CHAR(SUBSTR(TRIM(c.BANK), INSTR(c.BANK, ':') + 1)), '^\d+$');
+
+COMMIT;
